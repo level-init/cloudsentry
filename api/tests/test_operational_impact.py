@@ -179,12 +179,14 @@ def test_planted_regression_incident_flips_to_rollback(
     applied = apply_approved_plan(session, "opt-j4-regression", actor="ada", adapter=adapter)
     verification = VerificationResultRepository(session).for_execution(applied.execution_id)
 
-    assert applied.status.value == "succeeded"
     assert verification is not None
     assert verification.status == VerificationOutcome.rollback
     assert "alert: high incident inc-j4-regression" in verification.operational_impact
-    # J5 will auto-call rollback from this status; J4 only classifies.
-    assert applied.status.value != "rolled_back"
+    # Failed verification policy auto-rolls the run back (J5).
+    assert applied.status.value == "rolled_back"
+    assert applied.rolled_back_by == "cloudsentry"
+    assert applied.rollback_reason is not None
+    assert applied.rollback_reason.startswith("verification_failed:")
 
 
 def _seed_schedule(session: Session, proposal_id: str) -> None:

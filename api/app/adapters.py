@@ -494,11 +494,13 @@ def apply_approved_plan(
     Requires approval and a live policy pass at the execution boundary.
     Captures an immutable pre-change cost and ops baseline before the first
     mutate and fails closed when that baseline cannot be read. Creates a queued
-    ExecutionRun when one does not exist yet. A succeeded run is returned
-    unchanged (idempotent re-entry). A failed or rolled_back run is refused.
-    Adapter no-ops make individual steps safe to repeat; the normal path
-    short-circuits when the run is already succeeded. A prohibit that appears
-    after approve still blocks mutate.
+    ExecutionRun when one does not exist yet. After observe, a verification
+    status of rollback triggers I6 automatically (actor cloudsentry) and the
+    rolled_back run is returned. A succeeded run is returned unchanged
+    (idempotent re-entry) unless a prior verification already failed and still
+    needs auto-rollback. A failed or rolled_back run is refused. Adapter no-ops
+    make individual steps safe to repeat. A prohibit that appears after approve
+    still blocks mutate.
     """
     from app.execution import ExecutionEventType
     from app.proposals import ApprovalStatus, ExecutionStatus
@@ -515,6 +517,13 @@ def apply_approved_plan(
         raise ApplyError(f"proposal {proposal_id} must be approved before apply")
     require_not_prohibited(session, proposal_id)
 
+    from app.repositories import VerificationResultRepository
+    from app.verification import (
+        AUTO_ROLLBACK_ACTOR,
+        auto_rollback_reason,
+        should_auto_rollback,
+    )
+
     runs = ExecutionRunRepository(session)
     run = runs.for_proposal(proposal_id)
     if run is None:
@@ -523,6 +532,16 @@ def apply_approved_plan(
         if run is None:
             raise ApplyError(f"execution for {proposal_id} was not created")
     if run.status == ExecutionStatus.succeeded:
+        # Safety net: verification already failed but I6 had not run yet.
+        existing = VerificationResultRepository(session).for_execution(run.execution_id)
+        if existing is not None and should_auto_rollback(existing.status):
+            return rollback_execution(
+                session,
+                proposal_id,
+                actor=AUTO_ROLLBACK_ACTOR,
+                reason=auto_rollback_reason(existing.operational_impact),
+                adapter=adapter if adapter is not None else SimulatorApplyAdapter(),
+            )
         return run
     if run.status in {ExecutionStatus.failed, ExecutionStatus.rolled_back}:
         raise ApplyError(f"execution {run.execution_id} is {run.status.value}")
@@ -556,7 +575,15 @@ def apply_approved_plan(
         from_status=from_status,
         to_status=ExecutionStatus.succeeded,
     )
-    observe_after_apply(session, finished, proposal, apply_adapter)
+    verification = observe_after_apply(session, finished, proposal, apply_adapter)
+    if should_auto_rollback(verification.status):
+        return rollback_execution(
+            session,
+            proposal_id,
+            actor=AUTO_ROLLBACK_ACTOR,
+            reason=auto_rollback_reason(verification.operational_impact),
+            adapter=apply_adapter,
+        )
     return finished
 
 
