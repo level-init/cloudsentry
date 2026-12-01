@@ -2,7 +2,17 @@
 
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -287,3 +297,17 @@ class RealizedSavingsRow(Base):
     period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
+
+
+class CorrectionFactorRow(Base):
+    """Running correction factor per proposal category and workload type."""
+
+    __tablename__ = "correction_factors"
+
+    category: Mapped[str] = mapped_column(String, primary_key=True)
+    workload_type: Mapped[str] = mapped_column(String, primary_key=True)
+    factor: Mapped[float] = mapped_column(Float, nullable=False)
+    sample_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_accuracy: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_verification_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

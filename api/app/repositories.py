@@ -22,6 +22,12 @@ from app.execution import (
     is_terminal,
     require_run_transition,
 )
+from app.learning import (
+    DEFAULT_FACTOR,
+    CorrectionFactor,
+    next_correction_factor,
+    should_record_learning,
+)
 from app.notifications import record_pending
 from app.policy import Decision, default_policies, evaluate
 from app.proposals import (
@@ -46,6 +52,7 @@ from app.schemas import (
 )
 from app.tables import (
     ApprovalDecisionRow,
+    CorrectionFactorRow,
     CostRecordRow,
     DependencyRow,
     DetectionRunRow,
@@ -1025,6 +1032,90 @@ def _realized_savings_from_row(row: RealizedSavingsRow) -> RealizedSavings:
         period_start=row.period_start,
         period_end=row.period_end,
         currency=row.currency,
+    )
+
+
+class CorrectionFactorRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def get(self, category: str, workload_type: str) -> CorrectionFactor | None:
+        row = self.session.get(CorrectionFactorRow, (category, workload_type))
+        if row is None:
+            return None
+        return _correction_factor_from_row(row)
+
+    def list(
+        self,
+        *,
+        category: str | None = None,
+        workload_type: str | None = None,
+    ) -> list[CorrectionFactor]:
+        stmt = select(CorrectionFactorRow).order_by(
+            CorrectionFactorRow.category,
+            CorrectionFactorRow.workload_type,
+        )
+        if category is not None:
+            stmt = stmt.where(CorrectionFactorRow.category == category)
+        if workload_type is not None:
+            stmt = stmt.where(CorrectionFactorRow.workload_type == workload_type)
+        return [_correction_factor_from_row(row) for row in self.session.scalars(stmt).all()]
+
+    def record_from_verification(
+        self,
+        result: VerificationResult,
+        *,
+        category: str,
+        workload_type: str,
+    ) -> CorrectionFactor | None:
+        """Update the running factor when verification accuracy is a miss."""
+        if not should_record_learning(result) or result.accuracy is None:
+            return None
+        key_category = category.strip()
+        key_workload = workload_type.strip() or "unknown"
+        if not key_category:
+            raise ValueError("category is required")
+        existing = self.get(key_category, key_workload)
+        prior_factor = DEFAULT_FACTOR if existing is None else existing.factor
+        prior_count = 0 if existing is None else existing.sample_count
+        factor, count = next_correction_factor(
+            current_factor=prior_factor,
+            sample_count=prior_count,
+            accuracy=result.accuracy,
+        )
+        now = datetime.now(timezone.utc)
+        row = self.session.get(CorrectionFactorRow, (key_category, key_workload))
+        if row is None:
+            self.session.add(
+                CorrectionFactorRow(
+                    category=key_category,
+                    workload_type=key_workload,
+                    factor=factor,
+                    sample_count=count,
+                    last_accuracy=result.accuracy,
+                    last_verification_id=result.verification_id,
+                    updated_at=now,
+                )
+            )
+        else:
+            row.factor = factor
+            row.sample_count = count
+            row.last_accuracy = result.accuracy
+            row.last_verification_id = result.verification_id
+            row.updated_at = now
+        self.session.flush()
+        return self.get(key_category, key_workload)
+
+
+def _correction_factor_from_row(row: CorrectionFactorRow) -> CorrectionFactor:
+    return CorrectionFactor(
+        category=row.category,
+        workload_type=row.workload_type,
+        factor=row.factor,
+        sample_count=row.sample_count,
+        last_accuracy=row.last_accuracy,
+        last_verification_id=row.last_verification_id,
+        updated_at=row.updated_at,
     )
 
 
