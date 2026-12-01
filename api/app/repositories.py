@@ -16,6 +16,7 @@ from app.execution import (
     ExecutionEventType,
     ExecutionRun,
     ObservationWindow,
+    RealizedSavings,
     ResourceBaseline,
     VerificationResult,
     is_terminal,
@@ -55,6 +56,7 @@ from app.tables import (
     MetricRollupRow,
     PolicyRow,
     ProposalRow,
+    RealizedSavingsRow,
     ResourceRow,
     RiskAssessmentRow,
     VerificationResultRow,
@@ -702,6 +704,23 @@ class ProposalRepository:
         self.session.flush()
         return self.get(proposal_id)
 
+    def set_verification_outcome(
+        self,
+        proposal_id: str,
+        *,
+        verification_status: VerificationStatus,
+        realized_savings: float | None = None,
+    ) -> OptimizationProposal | None:
+        """Sync proposal verification fields after observe (and optional savings)."""
+        row = self.session.get(ProposalRow, proposal_id)
+        if row is None:
+            return None
+        row.verification_status = verification_status.value
+        if realized_savings is not None:
+            row.realized_savings = realized_savings
+        self.session.flush()
+        return self.get(proposal_id)
+
     def decisions(self, proposal_id: str) -> Sequence[ApprovalDecision]:
         rows = self.session.scalars(
             select(ApprovalDecisionRow)
@@ -930,6 +949,83 @@ class VerificationResultRepository:
         if row is None:
             return None
         return _verification_from_row(row)
+
+
+class RealizedSavingsRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def create(self, savings: RealizedSavings) -> RealizedSavings:
+        existing = self.get(savings.savings_id)
+        if existing is not None:
+            return existing
+        self.session.add(
+            RealizedSavingsRow(
+                savings_id=savings.savings_id,
+                proposal_id=savings.proposal_id,
+                verification_id=savings.verification_id,
+                amount=savings.amount,
+                period_start=savings.period_start,
+                period_end=savings.period_end,
+                currency=savings.currency,
+            )
+        )
+        self.session.flush()
+        return savings
+
+    def get(self, savings_id: str) -> RealizedSavings | None:
+        row = self.session.get(RealizedSavingsRow, savings_id)
+        if row is None:
+            return None
+        return _realized_savings_from_row(row)
+
+    def for_proposal(self, proposal_id: str) -> RealizedSavings | None:
+        row = self.session.scalar(
+            select(RealizedSavingsRow)
+            .where(RealizedSavingsRow.proposal_id == proposal_id)
+            .order_by(RealizedSavingsRow.savings_id)
+        )
+        if row is None:
+            return None
+        return _realized_savings_from_row(row)
+
+    def for_verification(self, verification_id: str) -> RealizedSavings | None:
+        row = self.session.scalar(
+            select(RealizedSavingsRow)
+            .where(RealizedSavingsRow.verification_id == verification_id)
+            .order_by(RealizedSavingsRow.savings_id)
+        )
+        if row is None:
+            return None
+        return _realized_savings_from_row(row)
+
+    def list_all(self) -> list[RealizedSavings]:
+        rows = self.session.scalars(
+            select(RealizedSavingsRow).order_by(RealizedSavingsRow.savings_id)
+        ).all()
+        return [_realized_savings_from_row(row) for row in rows]
+
+    def aggregate(self, *, currency: str = "USD") -> tuple[float, int]:
+        """Return (total_amount, count) for one currency."""
+        total, count = self.session.execute(
+            select(
+                func.coalesce(func.sum(RealizedSavingsRow.amount), 0.0),
+                func.count(),
+            ).where(RealizedSavingsRow.currency == currency)
+        ).one()
+        return float(total), int(count)
+
+
+def _realized_savings_from_row(row: RealizedSavingsRow) -> RealizedSavings:
+    return RealizedSavings(
+        savings_id=row.savings_id,
+        proposal_id=row.proposal_id,
+        verification_id=row.verification_id,
+        amount=row.amount,
+        period_start=row.period_start,
+        period_end=row.period_end,
+        currency=row.currency,
+    )
 
 
 def _execution_id(proposal_id: str) -> str:

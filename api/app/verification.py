@@ -18,9 +18,12 @@ from typing import Protocol
 from app.execution import (
     ExecutionBaseline,
     ObservationWindow,
+    RealizedSavings,
     ResourceBaseline,
     VerificationOutcome,
+    VerificationResult,
 )
+from app.proposals import VerificationStatus
 
 _SUCCESS_BAND = 0.2
 _CPU_PEAK_ALERT = 90.0
@@ -232,6 +235,36 @@ def auto_rollback_reason(operational_impact: str) -> str:
     """Audit cause recorded when verification policy triggers rollback."""
     detail = operational_impact.strip() or "verification rollback"
     return f"verification_failed: {detail}"
+
+
+# Persist RealizedSavings for these verification outcomes (feeds K2).
+PERSIST_REALIZED_ON = frozenset({VerificationOutcome.success, VerificationOutcome.partial})
+
+
+def should_persist_realized_savings(status: VerificationOutcome) -> bool:
+    return status in PERSIST_REALIZED_ON
+
+
+def realized_savings_from_verification(result: VerificationResult) -> RealizedSavings | None:
+    """Build a RealizedSavings row from a successful/partial verification."""
+    if not should_persist_realized_savings(result.status):
+        return None
+    window = result.observation_window
+    if window is None:
+        return None
+    return RealizedSavings(
+        savings_id=f"savings-{result.verification_id}",
+        proposal_id=result.proposal_id,
+        verification_id=result.verification_id,
+        amount=result.realized_monthly_savings,
+        period_start=window.start,
+        period_end=window.end,
+        currency="USD",
+    )
+
+
+def verification_status_for(outcome: VerificationOutcome) -> VerificationStatus:
+    return VerificationStatus(outcome.value)
 
 
 def format_operational_impact(
