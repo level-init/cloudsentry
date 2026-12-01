@@ -15,8 +15,10 @@ from dataclasses import dataclass, replace
 from sqlalchemy.orm import Session
 
 from app.db import create_session
+from app.learning import workload_type_for_resources
 from app.proposals import ApprovalStatus, OptimizationProposal, RiskClass
 from app.repositories import (
+    CorrectionFactorRepository,
     CostRecordRepository,
     DependencyRepository,
     FindingRepository,
@@ -36,6 +38,7 @@ from worker.negotiation import (
 from worker.risk import assess
 from worker.savings import (
     Savings,
+    apply_learning_factor,
     delete_savings,
     lifecycle_savings,
     resize_savings,
@@ -118,7 +121,6 @@ def propose(session: Session) -> ProposeResult:
 def _proposal(session: Session, finding, resource: Resource, plan: _Plan) -> OptimizationProposal:
     edges = DependencyRepository(session).dependencies_of(resource.resource_id)
     evidence = list(finding.evidence)
-    evidence.append(f"success_metric {plan.success_metric}")
     risk = assess(session, resource.resource_id)
     approval = ApprovalStatus.pending
     if finding.category == "rightsizing_veto":
@@ -129,6 +131,15 @@ def _proposal(session: Session, finding, resource: Resource, plan: _Plan) -> Opt
                 "reasons": [*risk.reasons, _veto_reason(finding.evidence)],
             }
         )
+    plan, learning_factor = _with_learning(
+        session,
+        plan,
+        category=finding.category,
+        resource=resource,
+        enabled=get_settings().learning_factors_enabled,
+    )
+    if learning_factor is not None:
+        evidence.append(f"learning_factor {learning_factor}")
     plan = _with_negotiation(
         plan,
         resource,
@@ -136,6 +147,7 @@ def _proposal(session: Session, finding, resource: Resource, plan: _Plan) -> Opt
         finding.category,
         enabled=get_settings().negotiation_enabled,
     )
+    evidence.append(f"success_metric {plan.success_metric}")
     return OptimizationProposal(
         proposal_id=_proposal_id(session, finding.finding_id),
         finding_id=finding.finding_id,
@@ -155,6 +167,35 @@ def _proposal(session: Session, finding, resource: Resource, plan: _Plan) -> Opt
         approval_status=approval,
         risk_assessment=risk,
     )
+
+
+def _with_learning(
+    session: Session,
+    plan: _Plan,
+    *,
+    category: str,
+    resource: Resource,
+    enabled: bool,
+) -> tuple[_Plan, float | None]:
+    """Scale G2 savings by a stored correction factor when learning is on."""
+    if not enabled:
+        return plan, None
+    environment = (
+        resource.environment
+        if isinstance(resource.environment, str)
+        else resource.environment.value
+    )
+    workload = workload_type_for_resources([environment])
+    stored = CorrectionFactorRepository(session).get(category, workload)
+    if stored is None or stored.factor == 1.0:
+        return plan, None
+    adjusted = apply_learning_factor(plan.savings, stored.factor)
+    if adjusted == plan.savings:
+        return plan, None
+    metric = plan.success_metric
+    if metric.startswith("monthly cost at or below"):
+        metric = f"monthly cost at or below {_dollars(adjusted.predicted_cents):.2f}"
+    return replace(plan, savings=adjusted, success_metric=metric), stored.factor
 
 
 def _with_negotiation(

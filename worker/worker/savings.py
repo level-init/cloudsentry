@@ -4,6 +4,9 @@ Inputs are integer cents. The same inputs always return the same savings.
 Rates match simulator/simulator/billing.py. A weekday schedule is 40 of 168
 hours. Infrequent access is half of standard, using integer division. Resize
 uses the monthly rate of the target compute sku.
+
+When learning is enabled, ``apply_learning_factor`` scales predicted savings by
+a stored correction factor (J7/J8) so the next proposal reflects prior misses.
 """
 
 from dataclasses import dataclass
@@ -54,6 +57,22 @@ def lifecycle_savings(current_cents: int, action: str) -> Savings | None:
     if action.startswith("expire-after-"):
         return Savings(current_cents, 0)
     return None
+
+
+def apply_learning_factor(savings: Savings, factor: float) -> Savings:
+    """Scale savings by a correction factor; keep cents deterministic and in range.
+
+    ``factor`` is realized/predicted from prior misses (clamped > 0). A factor of
+    1.0 leaves the estimate unchanged. Predicted monthly cost becomes
+    ``current - adjusted_savings``.
+    """
+    if factor <= 0:
+        raise ValueError("learning factor must be > 0")
+    if factor == 1.0:
+        return savings
+    adjusted = int(round(savings.savings_cents * factor))
+    adjusted = max(0, min(savings.current_cents, adjusted))
+    return Savings(savings.current_cents, savings.current_cents - adjusted)
 
 
 def _check(current_cents: int) -> None:

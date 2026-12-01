@@ -14,7 +14,8 @@ band). On each miss for key ``(category, workload_type)``:
 
 ``last_accuracy`` stores the raw ratio (may be ≤ 0). ``workload_type`` is the
 environment of the proposal's first resource (``unknown`` when missing).
-Applying factors to future G2 predictions is J8.
+The worker G2 calculator multiplies future savings by ``factor`` when
+``LEARNING_FACTORS_ENABLED`` is true.
 """
 
 from __future__ import annotations
