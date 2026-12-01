@@ -8,6 +8,7 @@ from app.execution_api import router as execution_router
 from app.notification_api import router as notification_router
 from app.proposal_api import router as proposal_router
 from app.resource_api import router as resource_router
+from app.savings_api import router as savings_router
 from app.spend_api import router as spend_router
 
 OPENAPI_TAGS = [
@@ -23,6 +24,10 @@ OPENAPI_TAGS = [
     {
         "name": "executions",
         "description": "Execution runs and append-only apply/rollback audit.",
+    },
+    {
+        "name": "savings",
+        "description": "Verified realized savings per proposal and executive aggregates.",
     },
     {
         "name": "notifications",
@@ -51,6 +56,7 @@ def create_app() -> FastAPI:
     app.include_router(spend_router)
     app.include_router(proposal_router)
     app.include_router(execution_router)
+    app.include_router(savings_router)
     app.include_router(notification_router)
 
     @app.get(

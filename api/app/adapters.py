@@ -605,7 +605,11 @@ def observe_after_apply(
     inconclusive from savings accuracy and ops signals. Idempotent when a
     verification already exists for the run.
     """
-    from app.repositories import VerificationResultRepository
+    from app.repositories import (
+        ProposalRepository,
+        RealizedSavingsRepository,
+        VerificationResultRepository,
+    )
     from app.verification import (
         IdentityNormalizer,
         assess_operational_impact,
@@ -613,7 +617,9 @@ def observe_after_apply(
         format_operational_impact,
         outcome_from_accuracy,
         realized_monthly_savings_dollars,
+        realized_savings_from_verification,
         savings_accuracy,
+        verification_status_for,
     )
 
     results = VerificationResultRepository(session)
@@ -690,7 +696,16 @@ def observe_after_apply(
         accuracy=accuracy,
         normalization_factor=factor,
     )
-    return results.create(result)
+    stored = results.create(result)
+    savings = realized_savings_from_verification(stored)
+    if savings is not None:
+        RealizedSavingsRepository(session).create(savings)
+    ProposalRepository(session).set_verification_outcome(
+        stored.proposal_id,
+        verification_status=verification_status_for(stored.status),
+        realized_savings=None if savings is None else savings.amount,
+    )
+    return stored
 
 
 def _deleted_resource_ids(actions: Sequence[str]) -> list[str]:
