@@ -155,6 +155,19 @@ class SimulatorApplyAdapter:
             raise ApplyError(_detail(body, "could not advance simulator clock"))
         return _parse_timestamp(body["now"])
 
+    def read_incidents(self, resource_id: str) -> list[dict]:
+        """Read alert/incident proxies for one resource. Missing resource → []."""
+        status, body = self._request(
+            "GET", f"{self.base_url}/resources/{resource_id}/incidents", None
+        )
+        if status == 404:
+            return []
+        if status >= 400:
+            raise ApplyError(_detail(body, f"could not read incidents for {resource_id}"))
+        if not isinstance(body, list):
+            raise ApplyError(f"could not read incidents for {resource_id}")
+        return [item for item in body if isinstance(item, dict)]
+
     def read_costs(
         self,
         resource_id: str,
@@ -556,17 +569,21 @@ def observe_after_apply(
     days: int | None = None,
     normalizer=None,
 ) -> VerificationResult:
-    """Advance the simulator clock and record predicted vs realized savings.
+    """Advance the simulator clock and verify savings plus operational impact.
 
     Uses D12 clock advance so an N-day window completes in test time. Pulls
-    post-change costs and cpu_percent metrics for that window, projects baseline
-    and post spend to monthly rates, applies an optional normalization hook, and
-    stores accuracy on a VerificationResult. Idempotent when a verification
-    already exists for the run.
+    post-change costs, cpu_percent metrics, and incident proxies for that
+    window, projects baseline vs post spend to monthly rates, applies an
+    optional normalization hook, then classifies success/partial/rollback/
+    inconclusive from savings accuracy and ops signals. Idempotent when a
+    verification already exists for the run.
     """
     from app.repositories import VerificationResultRepository
     from app.verification import (
         IdentityNormalizer,
+        assess_operational_impact,
+        combine_verification_outcomes,
+        format_operational_impact,
         outcome_from_accuracy,
         realized_monthly_savings_dollars,
         savings_accuracy,
@@ -593,17 +610,26 @@ def observe_after_apply(
         _post_change_resource(adapter, resource_id, observation)
         for resource_id in proposal.resource_ids
     ]
+    incidents: list[dict] = []
+    for resource_id in proposal.resource_ids:
+        incidents.extend(adapter.read_incidents(resource_id))
+    deleted_ids = _deleted_resource_ids(proposal.proposed_actions)
+    ops_status, ops_reasons = assess_operational_impact(
+        baseline=run.baseline,
+        post_change=post_change,
+        incidents=incidents,
+        window=observation,
+        deleted_resource_ids=deleted_ids,
+    )
     predicted = float(proposal.predicted_monthly_savings)
     hook = IdentityNormalizer() if normalizer is None else normalizer
     if run.baseline is None:
         realized = 0.0
         factor = 1.0
         accuracy = savings_accuracy(predicted, realized)
-        status = VerificationOutcome.inconclusive
-        impact = (
-            f"observed {window_days} simulator day(s); "
-            "baseline missing so savings stay inconclusive"
-        )
+        savings_status = VerificationOutcome.inconclusive
+        if "no operational regressions detected" in ops_reasons:
+            ops_reasons = ["baseline missing so savings stay inconclusive", *ops_reasons]
     else:
         realized, factor = realized_monthly_savings_dollars(
             run.baseline,
@@ -611,16 +637,19 @@ def observe_after_apply(
             normalizer=hook,
         )
         accuracy = savings_accuracy(predicted, realized)
-        status = outcome_from_accuracy(
+        savings_status = outcome_from_accuracy(
             predicted=predicted,
             realized=realized,
             accuracy=accuracy,
         )
-        impact = (
-            f"observed {window_days} simulator day(s); "
-            f"realized ${realized:.2f}/mo vs predicted ${predicted:.2f}/mo "
-            f"(accuracy={accuracy})"
-        )
+    status = combine_verification_outcomes(savings_status, ops_status)
+    impact = format_operational_impact(
+        window_days=window_days,
+        predicted=predicted,
+        realized=realized,
+        accuracy=accuracy,
+        reasons=ops_reasons,
+    )
     result = VerificationResult(
         verification_id=f"verification-{run.execution_id}",
         proposal_id=run.proposal_id,
@@ -635,6 +664,18 @@ def observe_after_apply(
         normalization_factor=factor,
     )
     return results.create(result)
+
+
+def _deleted_resource_ids(actions: Sequence[str]) -> list[str]:
+    deleted: list[str] = []
+    for action in actions:
+        try:
+            verb, args = parse_plan_action(action)
+        except ApplyError:
+            continue
+        if verb == "delete" and args:
+            deleted.append(args[0])
+    return deleted
 
 
 def rollback_execution(
