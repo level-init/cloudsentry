@@ -605,9 +605,12 @@ def observe_after_apply(
     inconclusive from savings accuracy and ops signals. Idempotent when a
     verification already exists for the run.
     """
+    from app.learning import workload_type_for_resources
     from app.repositories import (
+        CorrectionFactorRepository,
         ProposalRepository,
         RealizedSavingsRepository,
+        ResourceRepository,
         VerificationResultRepository,
     )
     from app.verification import (
@@ -704,6 +707,24 @@ def observe_after_apply(
         stored.proposal_id,
         verification_status=verification_status_for(stored.status),
         realized_savings=None if savings is None else savings.amount,
+    )
+    resources = ResourceRepository(session)
+    environments: list[str | None] = []
+    for resource_id in proposal.resource_ids:
+        resource = resources.get(resource_id)
+        if resource is None:
+            environments.append(None)
+        else:
+            environments.append(
+                resource.environment
+                if isinstance(resource.environment, str)
+                else resource.environment.value
+            )
+    workload = workload_type_for_resources(environments)
+    CorrectionFactorRepository(session).record_from_verification(
+        stored,
+        category=proposal.category,
+        workload_type=workload,
     )
     return stored
 

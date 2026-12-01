@@ -25,7 +25,8 @@ from app.execution import (
 )
 from app.proposals import VerificationStatus
 
-_SUCCESS_BAND = 0.2
+SUCCESS_BAND = 0.2
+_SUCCESS_BAND = SUCCESS_BAND
 _CPU_PEAK_ALERT = 90.0
 _CPU_PEAK_RATIO = 1.5
 
