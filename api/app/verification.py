@@ -81,8 +81,7 @@ def project_monthly_cents(amount_cents: int, window: ObservationWindow) -> float
 
 def total_monthly_cents(resources: Sequence[ResourceBaseline]) -> float:
     return sum(
-        project_monthly_cents(item.cost.amount_cents, item.cost.window)
-        for item in resources
+        project_monthly_cents(item.cost.amount_cents, item.cost.window) for item in resources
     )
 
 

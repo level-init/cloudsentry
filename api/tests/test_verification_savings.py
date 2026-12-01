@@ -57,11 +57,14 @@ def test_realized_matches_predicted_within_success_band() -> None:
     assert realized == round((7008 - project_monthly_cents(390, _APRIL_WEEK)) / 100, 4)
     assert accuracy is not None
     assert abs(accuracy - 1.0) < 0.02
-    assert outcome_from_accuracy(
-        predicted=predicted,
-        realized=realized,
-        accuracy=accuracy,
-    ) == VerificationOutcome.success
+    assert (
+        outcome_from_accuracy(
+            predicted=predicted,
+            realized=realized,
+            accuracy=accuracy,
+        )
+        == VerificationOutcome.success
+    )
 
 
 def test_partial_when_realized_is_positive_but_far_from_predicted() -> None:
@@ -73,11 +76,14 @@ def test_partial_when_realized_is_positive_but_far_from_predicted() -> None:
 
     assert realized == 30.0
     assert accuracy == 0.375
-    assert outcome_from_accuracy(
-        predicted=predicted,
-        realized=realized,
-        accuracy=accuracy,
-    ) == VerificationOutcome.partial
+    assert (
+        outcome_from_accuracy(
+            predicted=predicted,
+            realized=realized,
+            accuracy=accuracy,
+        )
+        == VerificationOutcome.partial
+    )
 
 
 def test_cpu_traffic_normalizer_attributes_growth_away_from_post_spend() -> None:
@@ -95,11 +101,14 @@ def test_cpu_traffic_normalizer_attributes_growth_away_from_post_spend() -> None
 def test_accuracy_undefined_when_predicted_zero_and_realized_nonzero() -> None:
     assert savings_accuracy(0.0, 12.0) is None
     assert savings_accuracy(0.0, 0.0) == 1.0
-    assert outcome_from_accuracy(
-        predicted=0.0,
-        realized=0.0,
-        accuracy=1.0,
-    ) == VerificationOutcome.inconclusive
+    assert (
+        outcome_from_accuracy(
+            predicted=0.0,
+            realized=0.0,
+            accuracy=1.0,
+        )
+        == VerificationOutcome.inconclusive
+    )
 
 
 def _baseline(amount_cents: int, *, cpu: float) -> ExecutionBaseline:
