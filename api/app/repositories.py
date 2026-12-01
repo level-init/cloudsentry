@@ -908,6 +908,8 @@ class VerificationResultRepository:
                     if result.post_change is None
                     else [item.model_dump(mode="json") for item in result.post_change]
                 ),
+                accuracy=result.accuracy,
+                normalization_factor=result.normalization_factor,
             )
         )
         self.session.flush()
@@ -957,6 +959,8 @@ def _verification_from_row(row: VerificationResultRow) -> VerificationResult:
             if row.post_change is None
             else [ResourceBaseline.model_validate(item) for item in row.post_change]
         ),
+        accuracy=row.accuracy,
+        normalization_factor=row.normalization_factor,
     )
 
 

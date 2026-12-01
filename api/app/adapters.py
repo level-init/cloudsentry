@@ -554,15 +554,23 @@ def observe_after_apply(
     adapter: SimulatorApplyAdapter,
     *,
     days: int | None = None,
+    normalizer=None,
 ) -> VerificationResult:
-    """Advance the simulator clock and record the post-change observation window.
+    """Advance the simulator clock and record predicted vs realized savings.
 
     Uses D12 clock advance so an N-day window completes in test time. Pulls
-    post-change costs and cpu_percent metrics for that window and stores them on
-    a VerificationResult. Savings comparison stays inconclusive until a later
-    ticket. Idempotent when a verification already exists for the run.
+    post-change costs and cpu_percent metrics for that window, projects baseline
+    and post spend to monthly rates, applies an optional normalization hook, and
+    stores accuracy on a VerificationResult. Idempotent when a verification
+    already exists for the run.
     """
     from app.repositories import VerificationResultRepository
+    from app.verification import (
+        IdentityNormalizer,
+        outcome_from_accuracy,
+        realized_monthly_savings_dollars,
+        savings_accuracy,
+    )
 
     results = VerificationResultRepository(session)
     existing = results.for_execution(run.execution_id)
@@ -585,18 +593,46 @@ def observe_after_apply(
         _post_change_resource(adapter, resource_id, observation)
         for resource_id in proposal.resource_ids
     ]
+    predicted = float(proposal.predicted_monthly_savings)
+    hook = IdentityNormalizer() if normalizer is None else normalizer
+    if run.baseline is None:
+        realized = 0.0
+        factor = 1.0
+        accuracy = savings_accuracy(predicted, realized)
+        status = VerificationOutcome.inconclusive
+        impact = (
+            f"observed {window_days} simulator day(s); "
+            "baseline missing so savings stay inconclusive"
+        )
+    else:
+        realized, factor = realized_monthly_savings_dollars(
+            run.baseline,
+            post_change,
+            normalizer=hook,
+        )
+        accuracy = savings_accuracy(predicted, realized)
+        status = outcome_from_accuracy(
+            predicted=predicted,
+            realized=realized,
+            accuracy=accuracy,
+        )
+        impact = (
+            f"observed {window_days} simulator day(s); "
+            f"realized ${realized:.2f}/mo vs predicted ${predicted:.2f}/mo "
+            f"(accuracy={accuracy})"
+        )
     result = VerificationResult(
         verification_id=f"verification-{run.execution_id}",
         proposal_id=run.proposal_id,
         execution_id=run.execution_id,
-        status=VerificationOutcome.inconclusive,
-        predicted_monthly_savings=proposal.predicted_monthly_savings,
-        realized_monthly_savings=0.0,
-        operational_impact=(
-            f"observed {window_days} simulator day(s); savings comparison deferred"
-        ),
+        status=status,
+        predicted_monthly_savings=predicted,
+        realized_monthly_savings=realized,
+        operational_impact=impact,
         observation_window=observation,
         post_change=post_change,
+        accuracy=accuracy,
+        normalization_factor=factor,
     )
     return results.create(result)
 

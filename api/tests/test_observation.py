@@ -63,7 +63,7 @@ def test_apply_advances_seven_day_observation_window_in_seconds(
     assert applied.status.value == "succeeded"
     assert adapter.read_clock() == _PLUS_SEVEN
     assert verification is not None
-    assert verification.status.value == "inconclusive"
+    assert verification.status.value in {"success", "partial"}
     assert verification.observation_window is not None
     assert verification.observation_window.start == _START
     assert verification.observation_window.end == _PLUS_SEVEN
@@ -75,6 +75,9 @@ def test_apply_advances_seven_day_observation_window_in_seconds(
     assert post.cost.amount_cents > 0
     assert post.metrics[0].name == "cpu_percent"
     assert post.metrics[0].sample_count == 7 * 24
+    assert verification.accuracy is not None
+    assert verification.normalization_factor == 1.0
+    assert verification.realized_monthly_savings > 0
     assert again.execution_id == applied.execution_id
     assert VerificationResultRepository(session).for_execution(applied.execution_id) == (
         verification

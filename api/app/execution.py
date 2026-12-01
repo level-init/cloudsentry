@@ -174,6 +174,10 @@ class VerificationResult(BaseModel):
     operational_impact: str = Field(min_length=1)
     observation_window: ObservationWindow | None = None
     post_change: list[ResourceBaseline] | None = None
+    # realized / predicted; 1.0 means the prediction matched. None when undefined.
+    accuracy: float | None = None
+    # Factor applied to projected post-change monthly spend (1.0 = identity).
+    normalization_factor: float | None = None
 
 
 class RealizedSavings(BaseModel):
