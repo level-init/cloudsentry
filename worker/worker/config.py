@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     explainer_api_key: str = ""
     explainer_model: str = "gpt-4o-mini"
     negotiation_enabled: bool = False
+    # When true, proposal savings are scaled by J7 correction factors if present.
+    learning_factors_enabled: bool = True
     slack_webhook_enabled: bool = False
 
 

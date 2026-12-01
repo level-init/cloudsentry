@@ -1,6 +1,7 @@
 import pytest
 
 from worker.savings import (
+    apply_learning_factor,
     delete_savings,
     lifecycle_savings,
     resize_savings,
@@ -31,6 +32,18 @@ def test_unknown_resize_and_lifecycle_actions_have_no_savings() -> None:
 def test_negative_current_cost_is_rejected() -> None:
     with pytest.raises(ValueError, match="must be >= 0"):
         stop_savings(-1)
+
+
+def test_learning_factor_scales_predicted_savings() -> None:
+    base = schedule_savings(7008)
+    assert base.savings_cents == 5340
+    adjusted = apply_learning_factor(base, 0.5)
+    assert adjusted.current_cents == 7008
+    assert adjusted.savings_cents == 2670
+    assert adjusted.predicted_cents == 7008 - 2670
+    assert apply_learning_factor(base, 1.0) == base
+    with pytest.raises(ValueError, match="factor must be > 0"):
+        apply_learning_factor(base, 0.0)
 
 
 def _twice(calculator, cents: int) -> tuple[int, int]:
