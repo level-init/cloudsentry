@@ -1,15 +1,18 @@
-"""Predicted vs realized savings math and normalization hooks.
+"""Predicted vs realized savings math, normalization, and ops impact.
 
 Compares a pre-change baseline to a post-change observation window, projects
 both to a monthly rate, and records accuracy against the proposal prediction.
 Normalization is a replaceable hook so traffic growth (and similar) can adjust
-post-change spend without changing the core comparison.
+post-change spend without changing the core comparison. Operational impact
+reads simulator incident and metric proxies (alerts / failed-job stand-ins)
+and can override the savings-only verdict.
 """
 
 from __future__ import annotations
 
 import calendar
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
 from typing import Protocol
 
 from app.execution import (
@@ -20,6 +23,8 @@ from app.execution import (
 )
 
 _SUCCESS_BAND = 0.2
+_CPU_PEAK_ALERT = 90.0
+_CPU_PEAK_RATIO = 1.5
 
 
 class SavingsNormalizer(Protocol):
@@ -129,6 +134,136 @@ def outcome_from_accuracy(
     if realized > 0:
         return VerificationOutcome.partial
     return VerificationOutcome.partial
+
+
+def assess_operational_impact(
+    *,
+    baseline: ExecutionBaseline | None,
+    post_change: Sequence[ResourceBaseline],
+    incidents: Sequence[Mapping[str, object]],
+    window: ObservationWindow,
+    deleted_resource_ids: Sequence[str] | None = None,
+) -> tuple[VerificationOutcome, list[str]]:
+    """Classify ops impact from incidents and metric proxies in the window.
+
+    Proxies (no PagerDuty): high/medium incidents started in the observation
+    window stand in for alerts; lost cpu samples after a non-delete change stand
+    in for failed jobs; a sharp cpu peak jump is an alert-style regression.
+    """
+    deleted = {
+        resource_id.strip() for resource_id in (deleted_resource_ids or ()) if resource_id.strip()
+    }
+    reasons: list[str] = []
+    worst = VerificationOutcome.success
+
+    for incident in incidents:
+        started = _parse_time(incident.get("started_at"))
+        if started is None or not (window.start <= started < window.end):
+            continue
+        severity = str(incident.get("severity") or "").strip().lower()
+        incident_id = str(incident.get("incident_id") or "unknown")
+        summary = str(incident.get("summary") or "incident").strip() or "incident"
+        if severity == "high":
+            reasons.append(f"alert: high incident {incident_id} ({summary})")
+            worst = _worse(worst, VerificationOutcome.rollback)
+        elif severity == "medium":
+            reasons.append(f"alert: medium incident {incident_id} ({summary})")
+            worst = _worse(worst, VerificationOutcome.partial)
+
+    baseline_by_id = {
+        item.resource_id: item for item in ([] if baseline is None else baseline.resources)
+    }
+    for post in post_change:
+        if post.resource_id in deleted:
+            continue
+        before = baseline_by_id.get(post.resource_id)
+        post_cpu = _cpu_metric(post)
+        before_cpu = None if before is None else _cpu_metric(before)
+        if (
+            before_cpu is not None
+            and before_cpu.sample_count > 0
+            and post_cpu is not None
+            and post_cpu.sample_count == 0
+        ):
+            reasons.append(
+                f"failed_job: no cpu_percent samples for {post.resource_id} after change"
+            )
+            worst = _worse(worst, VerificationOutcome.rollback)
+        if (
+            before_cpu is not None
+            and post_cpu is not None
+            and before_cpu.peak is not None
+            and post_cpu.peak is not None
+            and post_cpu.peak >= _CPU_PEAK_ALERT
+            and post_cpu.peak > before_cpu.peak * _CPU_PEAK_RATIO
+        ):
+            reasons.append(
+                f"alert: cpu peak regression on {post.resource_id} "
+                f"({before_cpu.peak} → {post_cpu.peak})"
+            )
+            worst = _worse(worst, VerificationOutcome.rollback)
+
+    if not reasons:
+        reasons.append("no operational regressions detected")
+    return worst, reasons
+
+
+def combine_verification_outcomes(
+    savings: VerificationOutcome,
+    operational: VerificationOutcome,
+) -> VerificationOutcome:
+    """Ops rollback wins; otherwise the worse of savings and ops."""
+    if savings == VerificationOutcome.rollback or operational == VerificationOutcome.rollback:
+        return VerificationOutcome.rollback
+    return _worse(savings, operational)
+
+
+def format_operational_impact(
+    *,
+    window_days: int,
+    predicted: float,
+    realized: float,
+    accuracy: float | None,
+    reasons: Sequence[str],
+) -> str:
+    savings = (
+        f"observed {window_days} simulator day(s); "
+        f"realized ${realized:.2f}/mo vs predicted ${predicted:.2f}/mo "
+        f"(accuracy={accuracy})"
+    )
+    return f"{savings}; " + "; ".join(reasons)
+
+
+def _worse(left: VerificationOutcome, right: VerificationOutcome) -> VerificationOutcome:
+    rank = {
+        VerificationOutcome.success: 0,
+        VerificationOutcome.partial: 1,
+        VerificationOutcome.inconclusive: 2,
+        VerificationOutcome.rollback: 3,
+    }
+    return left if rank[left] >= rank[right] else right
+
+
+def _cpu_metric(resource: ResourceBaseline):
+    for metric in resource.metrics:
+        if metric.name == "cpu_percent":
+            return metric
+    return None
+
+
+def _parse_time(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 def _mean_cpu(resources: Sequence[ResourceBaseline]) -> float | None:
