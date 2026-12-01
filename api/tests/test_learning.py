@@ -10,6 +10,7 @@ from app.adapters import SimulatorApplyAdapter, apply_approved_plan
 from app.db import get_session, sqlalchemy_database_url
 from app.learning import (
     DEFAULT_FACTOR,
+    MIN_FACTOR,
     is_prediction_miss,
     next_correction_factor,
 )
@@ -68,6 +69,14 @@ def test_miss_band_and_deterministic_update_rule() -> None:
     )
     assert n2 == 2
     assert second == round((0.5 + 0.7) / 2, 6)
+
+    clamped, n3 = next_correction_factor(
+        current_factor=DEFAULT_FACTOR,
+        sample_count=0,
+        accuracy=-2.0,
+    )
+    assert n3 == 1
+    assert clamped == MIN_FACTOR
 
 
 def test_prediction_miss_records_correction_factor(

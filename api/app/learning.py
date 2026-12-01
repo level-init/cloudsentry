@@ -7,11 +7,14 @@ accuracy is defined and ``|accuracy - 1.0| > 0.2`` (outside the savings success
 band). On each miss for key ``(category, workload_type)``:
 
 * ``sample_count' = sample_count + 1``
-* ``factor' = round((factor * sample_count + accuracy) / sample_count', 6)``
+* ``contribution = max(accuracy, MIN_FACTOR)`` so a negative or zero ratio
+  (cost went up) still yields a positive correction factor
+* ``factor' = round((factor * sample_count + contribution) / sample_count', 6)``
   with ``factor = 1.0`` and ``sample_count = 0`` before the first miss
 
-``workload_type`` is the environment of the proposal's first resource
-(``unknown`` when missing). Applying factors to future G2 predictions is J8.
+``last_accuracy`` stores the raw ratio (may be ≤ 0). ``workload_type`` is the
+environment of the proposal's first resource (``unknown`` when missing).
+Applying factors to future G2 predictions is J8.
 """
 
 from __future__ import annotations
@@ -24,6 +27,8 @@ from app.execution import VerificationResult
 from app.verification import SUCCESS_BAND
 
 DEFAULT_FACTOR = 1.0
+# Floor for factor contributions; factors must stay > 0 for future multipliers.
+MIN_FACTOR = 1e-6
 
 
 class CorrectionFactor(BaseModel):
@@ -45,6 +50,11 @@ def is_prediction_miss(accuracy: float | None) -> bool:
     return abs(accuracy - 1.0) > SUCCESS_BAND
 
 
+def clamp_accuracy_for_factor(accuracy: float) -> float:
+    """Keep running-mean contributions positive for use as a multiplier."""
+    return max(accuracy, MIN_FACTOR)
+
+
 def next_correction_factor(
     *,
     current_factor: float,
@@ -56,7 +66,8 @@ def next_correction_factor(
         raise ValueError("sample_count must be >= 0")
     n = sample_count + 1
     prior = DEFAULT_FACTOR if sample_count == 0 else current_factor
-    factor = round((prior * sample_count + accuracy) / n, 6)
+    contribution = clamp_accuracy_for_factor(accuracy)
+    factor = round((prior * sample_count + contribution) / n, 6)
     return factor, n
 
 
