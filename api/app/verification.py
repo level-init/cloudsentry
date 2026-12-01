@@ -26,6 +26,11 @@ _SUCCESS_BAND = 0.2
 _CPU_PEAK_ALERT = 90.0
 _CPU_PEAK_RATIO = 1.5
 
+# Verification outcomes that trigger I6 auto-rollback after observe.
+# partial/inconclusive stay human-reviewed; only rollback is a hard fail.
+AUTO_ROLLBACK_ON = frozenset({VerificationOutcome.rollback})
+AUTO_ROLLBACK_ACTOR = "cloudsentry"
+
 
 class SavingsNormalizer(Protocol):
     """Adjust projected post-change monthly cents before savings are computed."""
@@ -216,6 +221,17 @@ def combine_verification_outcomes(
     if savings == VerificationOutcome.rollback or operational == VerificationOutcome.rollback:
         return VerificationOutcome.rollback
     return _worse(savings, operational)
+
+
+def should_auto_rollback(status: VerificationOutcome) -> bool:
+    """Policy: only a verification rollback outcome triggers automatic I6."""
+    return status in AUTO_ROLLBACK_ON
+
+
+def auto_rollback_reason(operational_impact: str) -> str:
+    """Audit cause recorded when verification policy triggers rollback."""
+    detail = operational_impact.strip() or "verification rollback"
+    return f"verification_failed: {detail}"
 
 
 def format_operational_impact(
